@@ -26,6 +26,11 @@ public partial class MainWindowViewModel
 
     private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
     {
+        if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
+        {
+            _agent.ReleaseAllHeldModifiers();
+            return;
+        }
         if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
         Dispatcher.UIThread.Post(async () =>
         {

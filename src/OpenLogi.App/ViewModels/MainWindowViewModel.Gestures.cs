@@ -79,15 +79,16 @@ public partial class MainWindowViewModel
             return;
         }
         // Writes one direction into the owner button's gesture map (upgrading it to a
-        // gesture binding if needed). A button's FIRST gesture edit is what activates
-        // it, so re-arm the captures to divert its control.
-        var wasActive = _config.GestureButtons(configKey).Contains(owner);
+        // gesture binding if needed). Re-arm captures whenever the divert plan changes
+        // (e.g. a button's first swipe or clearing its last swipe).
+        var planBefore = ComputeCapturePlan(configKey);
+        _agent.ReleaseHeldModifiers(configKey, owner);
         _config.SetGestureDirection(configKey, owner, direction, action);
         // An app assignment that now equals Default's follows Default from here on.
         _config.PruneRedundantOverrides(configKey);
         try { _config.SaveAtomic(); }
         catch { /* keep editing fluid */ }
-        if (!wasActive)
+        if (!planBefore.Equals(ComputeCapturePlan(configKey)))
             _ = RestartGestureCaptureForSelectedAsync();
         RefreshGestureSummaries(configKey);
         // Keep the button's diagram picker in agreement: the plain click shown there is

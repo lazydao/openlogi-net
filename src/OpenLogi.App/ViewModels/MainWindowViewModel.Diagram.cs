@@ -153,16 +153,20 @@ public partial class MainWindowViewModel
                 GestureClick?.SetSelectedSilently(action);
             return;
         }
-        var thumbwheel = _config.ThumbwheelRotationRemapped(configKey);
+        var planBefore = ComputeCapturePlan(configKey);
+        _agent.ReleaseHeldModifiers(configKey, button);
         _config.SetBinding(configKey, button, new Binding.Single(action));
         // An app assignment that now equals Default's follows Default from here on.
         _config.PruneRedundantOverrides(configKey);
         try { _config.SaveAtomic(); }
         catch { /* keep editing fluid */ }
-        // Remapping the thumb wheel's rotation (or putting it back) changes whether the
-        // wheel is diverted at the device — arm or release that capture now.
-        if (thumbwheel != _config.ThumbwheelRotationRemapped(configKey))
+        // Re-arm captures when the divert plan changed (thumbwheel rotation,
+        // non-gesture GestureButton click, etc.); otherwise ensure non-captured
+        // OS-hook controls have no stale 0x1b04 divert flags.
+        if (!planBefore.Equals(ComputeCapturePlan(configKey)))
             _ = RestartGestureCaptureForSelectedAsync();
+        else if (button.IsOsHookButton())
+            _ = ClearStaleDivertsForSelectedAsync();
         // Keep the diagram label and the panel's Click row in agreement, whichever was edited.
         if (_bindings.TryGetValue(button, out var diagramBinding) && !diagramBinding.IsGesture)
             diagramBinding.SetSelectedSilently(action);

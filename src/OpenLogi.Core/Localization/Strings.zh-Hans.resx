@@ -1459,4 +1459,40 @@
     <value>其按键和手势设置将被移除。{0} 将使用默认配置文件。</value>
     <comment>EN: Its button and gesture settings will be removed. {0} will use the Default profile.</comment>
   </data>
+  <data name="Action_HoldModifier" xml:space="preserve">
+    <value>按住 {0}</value>
+    <comment>EN: Hold {0}</comment>
+  </data>
+  <data name="Modifier_LeftAlt" xml:space="preserve">
+    <value>左 Alt</value>
+    <comment>EN: Left Alt</comment>
+  </data>
+  <data name="Modifier_RightAlt" xml:space="preserve">
+    <value>右 Alt</value>
+    <comment>EN: Right Alt</comment>
+  </data>
+  <data name="Modifier_LeftCtrl" xml:space="preserve">
+    <value>左 Ctrl</value>
+    <comment>EN: Left Ctrl</comment>
+  </data>
+  <data name="Modifier_RightCtrl" xml:space="preserve">
+    <value>右 Ctrl</value>
+    <comment>EN: Right Ctrl</comment>
+  </data>
+  <data name="Modifier_LeftShift" xml:space="preserve">
+    <value>左 Shift</value>
+    <comment>EN: Left Shift</comment>
+  </data>
+  <data name="Modifier_RightShift" xml:space="preserve">
+    <value>右 Shift</value>
+    <comment>EN: Right Shift</comment>
+  </data>
+  <data name="Modifier_LeftWin" xml:space="preserve">
+    <value>左 Win</value>
+    <comment>EN: Left Win</comment>
+  </data>
+  <data name="Modifier_RightWin" xml:space="preserve">
+    <value>右 Win</value>
+    <comment>EN: Right Win</comment>
+  </data>
 </root>

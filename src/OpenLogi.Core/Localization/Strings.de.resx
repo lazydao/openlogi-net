@@ -1448,4 +1448,40 @@
     <value>Die Tasten- und Gesteneinstellungen werden entfernt. {0} verwendet dann das Standardprofil.</value>
     <comment>EN: Its button and gesture settings will be removed. {0} will use the Default profile.</comment>
   </data>
+  <data name="Action_HoldModifier" xml:space="preserve">
+    <value>{0} gedrückt halten</value>
+    <comment>EN: Hold {0}</comment>
+  </data>
+  <data name="Modifier_LeftAlt" xml:space="preserve">
+    <value>Linke Alt</value>
+    <comment>EN: Left Alt</comment>
+  </data>
+  <data name="Modifier_RightAlt" xml:space="preserve">
+    <value>Rechte Alt</value>
+    <comment>EN: Right Alt</comment>
+  </data>
+  <data name="Modifier_LeftCtrl" xml:space="preserve">
+    <value>Linke Strg</value>
+    <comment>EN: Left Ctrl</comment>
+  </data>
+  <data name="Modifier_RightCtrl" xml:space="preserve">
+    <value>Rechte Strg</value>
+    <comment>EN: Right Ctrl</comment>
+  </data>
+  <data name="Modifier_LeftShift" xml:space="preserve">
+    <value>Linke Umschalt</value>
+    <comment>EN: Left Shift</comment>
+  </data>
+  <data name="Modifier_RightShift" xml:space="preserve">
+    <value>Rechte Umschalt</value>
+    <comment>EN: Right Shift</comment>
+  </data>
+  <data name="Modifier_LeftWin" xml:space="preserve">
+    <value>Linke Win</value>
+    <comment>EN: Left Win</comment>
+  </data>
+  <data name="Modifier_RightWin" xml:space="preserve">
+    <value>Rechte Win</value>
+    <comment>EN: Right Win</comment>
+  </data>
 </root>

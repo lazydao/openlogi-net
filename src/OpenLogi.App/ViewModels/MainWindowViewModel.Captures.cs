@@ -1,5 +1,8 @@
+using OpenLogi.Agent;
+using OpenLogi.Core.Actions;
 using OpenLogi.Core.Config;
 using OpenLogi.Core.DeviceInfo;
+using OpenLogi.Core.Gestures;
 using OpenLogi.Core.Logging;
 using OpenLogi.Hid;
 using OpenLogi.HidPP.Channel;
@@ -45,6 +48,8 @@ public partial class MainWindowViewModel
             foreach (var mc in old) _retiringSessions.Add(mc.Session);
             foreach (var mc in old)
             {
+                // Release any modifier held by this mouse before tearing down its captures.
+                _agent.ReleaseHeldModifiers(mc.Device.ConfigKey);
                 // A failed teardown must never stop the re-arm below.
                 try
                 {
@@ -125,7 +130,7 @@ public partial class MainWindowViewModel
                     $"{mouse.Name}: reconnect push {savedDpi} {(ok ? "ok" : "failed — keepalive will retry")}");
             }
 
-            var captures = await StartMouseCapturesAsync(session, ck);
+            var (captures, activeDivertedCids) = await StartMouseCapturesAsync(session, ck);
             if (gen != _mouseActivationGen)
             {
                 // A newer activation took over while this attempt was talking to the
@@ -161,7 +166,7 @@ public partial class MainWindowViewModel
                     })) is { } monitor)
                 captures.Add(monitor);
 
-            _mouseCaptures.Add(new MouseCapture(mouse, session, new CompositeCapture(captures)));
+            _mouseCaptures.Add(new MouseCapture(mouse, session, new CompositeCapture(captures), activeDivertedCids));
             return true;
         }
         catch { return false; } // unreachable — worth retrying
@@ -177,6 +182,7 @@ public partial class MainWindowViewModel
     private void OnMouseSessionFaulted(DeviceViewModel mouse, DeviceSession session) =>
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
+            _agent.ReleaseHeldModifiers(mouse.ConfigKey);
             if (_resumeRecovering) return; // the resume handler is already rebuilding everything
             // A session already replaced by a newer activation can still fault late — ignore it.
             var live = ReferenceEquals(_session, session)
@@ -253,30 +259,119 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// Start a mouse's HID++ captures on an open <paramref name="session"/>, honouring
-    /// its gesture owner: the DPI/ModeShift button (unless that button is itself the
-    /// gesture owner) plus the gesture owner's control diverted with raw-XY. Shared by
-    /// the initial activation and the owner-change restart.
+    /// Snapshot of which controls a mouse needs diverted over HID++ (raw-XY swipe
+    /// buttons, non-gesture dedicated gesture button, thumbwheel rotation). Comparing
+    /// before/after an edit tells us when captures must be re-armed.
     /// </summary>
-    private async Task<List<IAsyncDisposable>> StartMouseCapturesAsync(DeviceSession session, string? ck)
+    private readonly record struct MouseCapturePlan(
+        ButtonId[] SwipeButtons, bool DivertGestureButton, bool Thumbwheel)
     {
-        var gestureButtons = ck is not null ? _config.GestureButtons(ck) : [];
+        public bool Equals(MouseCapturePlan other) =>
+            DivertGestureButton == other.DivertGestureButton
+            && Thumbwheel == other.Thumbwheel
+            && SwipeButtons.AsSpan().SequenceEqual(other.SwipeButtons);
+
+        public override int GetHashCode()
+        {
+            var h = new HashCode();
+            foreach (var b in SwipeButtons) h.Add(b);
+            h.Add(DivertGestureButton);
+            h.Add(Thumbwheel);
+            return h.ToHashCode();
+        }
+    }
+
+    private MouseCapturePlan ComputeCapturePlan(string configKey)
+    {
+        var swipeButtons = _config.GestureButtons(configKey)
+            .Where(b => HasActiveSwipes(configKey, b))
+            .OrderBy(b => b)
+            .ToArray();
+        var divertGesture = !swipeButtons.Contains(ButtonId.GestureButton)
+            && HasNonNoneClick(configKey, ButtonId.GestureButton);
+        return new MouseCapturePlan(swipeButtons, divertGesture, _config.ThumbwheelRotationRemapped(configKey));
+    }
+
+    private bool HasActiveSwipes(string configKey, ButtonId button)
+    {
+        if (!_config.GestureButtons(configKey).Contains(button)) return false;
+        static bool AnySwipe(SortedDictionary<GestureDirection, MouseAction> map) =>
+            map.Any(kv => kv.Key != GestureDirection.Click && kv.Value.Kind != ActionKind.None);
+
+        if (AnySwipe(BindingMaps.GestureBindingsFor(_config, configKey, button, null)))
+            return true;
+        foreach (var appKey in _config.AppProfiles(configKey).Keys)
+            if (AnySwipe(BindingMaps.GestureBindingsFor(_config, configKey, button, appKey)))
+                return true;
+        return false;
+    }
+
+    private bool HasNonNoneClick(string configKey, ButtonId button)
+    {
+        if (_config.EffectiveAction(configKey, null, button, GestureDirection.Click).Kind != ActionKind.None)
+            return true;
+        foreach (var appKey in _config.AppProfiles(configKey).Keys)
+            if (_config.EffectiveAction(configKey, appKey, button, GestureDirection.Click).Kind != ActionKind.None)
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Start a mouse's HID++ captures on an open <paramref name="session"/>, honouring
+    /// its gesture buttons: the DPI/ModeShift button (unless it has active swipes),
+    /// the dedicated gesture button (raw-XY if it has active swipes, else plain divert
+    /// when its click/hold action is non-None), every button with active swipes, plus
+    /// stale 0x1b04 divert cleanup for all non-captured controls.
+    /// </summary>
+    private async Task<(List<IAsyncDisposable> Captures, HashSet<ushort> ActiveDivertedCids)> StartMouseCapturesAsync(
+        DeviceSession session, string? ck)
+    {
+        var swipeButtons = ck is not null
+            ? _config.GestureButtons(ck).Where(b => HasActiveSwipes(ck, b)).ToHashSet()
+            : new HashSet<ButtonId>();
         var captures = new List<IAsyncDisposable>();
-        // Capture the DPI/ModeShift button — unless it has gestures configured, in
-        // which case the gesture capture below diverts the same control instead.
-        if (!gestureButtons.Contains(ButtonId.DpiToggle)
-            && await session.StartDpiButtonCaptureAsync(() => _agent.DispatchDivertedButton(ck, ButtonId.DpiToggle)) is { } dpi)
-            captures.Add(dpi);
-        // Divert every gesture-configured button's control with raw-XY — several may
-        // gesture at once (including Middle/Back/Forward, which on Windows also
-        // gesture over HID++). A button the device can't divert is a null no-op.
+        var activeDivertedCids = new HashSet<ushort>();
+
+        void AddButtonCapture(IButtonCapture capture)
+        {
+            captures.Add(capture);
+            foreach (var cid in capture.DivertedCids)
+                activeDivertedCids.Add(cid);
+        }
+
+        // Capture the DPI/ModeShift button — unless it has active swipes, in which
+        // case the gesture capture below diverts the same control with raw-XY instead.
+        if (!swipeButtons.Contains(ButtonId.DpiToggle)
+            && await session.StartDivertedButtonCaptureAsync(ButtonId.DpiToggle,
+                pressed => _agent.DispatchDivertedButton(ck, ButtonId.DpiToggle, pressed)) is { } dpi)
+            AddButtonCapture(dpi);
+        // Capture the dedicated gesture button without raw-XY when gestures are off or
+        // all swipes are Disabled, so its Click / HoldModifier binding still works while
+        // leaving cursor movement untouched.
+        if (ck is not null
+            && !swipeButtons.Contains(ButtonId.GestureButton)
+            && HasNonNoneClick(ck, ButtonId.GestureButton)
+            && await session.StartDivertedButtonCaptureAsync(ButtonId.GestureButton,
+                pressed => _agent.DispatchDivertedButton(ck, ButtonId.GestureButton, pressed)) is { } gestureBtn)
+            AddButtonCapture(gestureBtn);
+        // Divert every gesture-configured button with active swipes using raw-XY — several
+        // may gesture at once (including Middle/Back/Forward, which on Windows also gesture
+        // over HID++). Press/release edges are forwarded so HoldModifier Click bindings hold
+        // immediately on press and lift on release.
         if (ck is not null)
-            foreach (var button in gestureButtons)
+            foreach (var button in swipeButtons)
             {
                 var b = button; // each capture dispatches its own button's map
-                if (await session.StartGestureCaptureAsync(b, dir => _agent.DispatchGesture(ck, b, dir)) is { } gesture)
-                    captures.Add(gesture);
+                if (await session.StartGestureCaptureAsync(
+                        b,
+                        dir => _agent.DispatchGesture(ck, b, dir),
+                        pressed => _agent.DispatchGestureHold(ck, b, pressed)) is { } gesture)
+                    AddButtonCapture(gesture);
             }
+        // Clear any stale 0x1b04 divert / raw-XY flags left on controls we do NOT capture
+        // (e.g. Middle 0x0052, Back 0x0053, Forward 0x0056 left diverted after killing
+        // Logi Options+). Preserves every CID in activeDivertedCids.
+        await session.ClearStaleDivertsAsync(activeDivertedCids);
         // Divert the wheel into hi-res mode and re-inject its motion as smooth OS
         // scrolling when the user turned it on (a null capture = no 0x2121).
         if (ck is not null && _config.SmoothScroll(ck)
@@ -298,7 +393,21 @@ public partial class MainWindowViewModel
                 return !_config.InvertScroll(ck) || await session.ApplyScrollInvertAsync(true);
             }) is { } settings)
             captures.Add(settings);
-        return captures;
+        return (captures, activeDivertedCids);
+    }
+
+    /// <summary>
+    /// Clear stale 0x1b04 divert flags on the currently-viewed mouse's open session
+    /// without restarting its active captures (used when re-applying non-diverted bindings).
+    /// </summary>
+    private async Task ClearStaleDivertsForSelectedAsync()
+    {
+        if (SelectedDevice is not { } device) return;
+        var mc = _mouseCaptures.FirstOrDefault(m => ReferenceEquals(m.Device, device));
+        if (mc is not null)
+            await mc.Session.ClearStaleDivertsAsync(mc.ActiveDivertedCids);
+        else if (_session is not null)
+            await _session.ClearStaleDivertsAsync();
     }
 
     /// <summary>
@@ -311,6 +420,7 @@ public partial class MainWindowViewModel
     private async Task RestartGestureCaptureForSelectedAsync()
     {
         if (SelectedDevice is not { } device || device.ConfigKey is null) return;
+        _agent.ReleaseHeldModifiers(device.ConfigKey);
         var mc = _mouseCaptures.FirstOrDefault(m => ReferenceEquals(m.Device, device));
         if (mc is null)
         {
@@ -318,16 +428,16 @@ public partial class MainWindowViewModel
             // newly-enabled capture can still ride the session the UI holds open;
             // adding it to _mouseCaptures makes that session persistent.
             if (_session is null) return;
-            var fresh = await StartMouseCapturesAsync(_session, device.ConfigKey);
+            var (fresh, freshCids) = await StartMouseCapturesAsync(_session, device.ConfigKey);
             if (fresh.Count > 0)
-                _mouseCaptures.Add(new MouseCapture(device, _session, new CompositeCapture(fresh)));
+                _mouseCaptures.Add(new MouseCapture(device, _session, new CompositeCapture(fresh), freshCids));
             return;
         }
 
         await mc.Capture.DisposeAsync();
         _mouseCaptures.Remove(mc);
-        var captures = await StartMouseCapturesAsync(mc.Session, device.ConfigKey);
+        var (captures, activeCids) = await StartMouseCapturesAsync(mc.Session, device.ConfigKey);
         if (captures.Count > 0)
-            _mouseCaptures.Add(mc with { Capture = new CompositeCapture(captures) });
+            _mouseCaptures.Add(mc with { Capture = new CompositeCapture(captures), ActiveDivertedCids = activeCids });
     }
 }

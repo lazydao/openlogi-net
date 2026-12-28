@@ -305,7 +305,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     // second's late slider update was saved as a user change (gh-18).
     private int _activeLoadGen;
 
-    private sealed record MouseCapture(DeviceViewModel Device, DeviceSession Session, IAsyncDisposable Capture);
+    private sealed record MouseCapture(
+        DeviceViewModel Device, DeviceSession Session, IAsyncDisposable Capture, IReadOnlySet<ushort> ActiveDivertedCids);
 
     /// <summary>Disposes several per-mouse captures (DPI button, gesture button) as one handle.</summary>
     private sealed class CompositeCapture(IReadOnlyList<IAsyncDisposable> parts) : IAsyncDisposable

@@ -246,6 +246,7 @@ public static class ConfigCodec
         ActionKind.SetDpiPreset => new TomlTable { ["SetDpiPreset"] = (long)action.DpiPreset },
         // The chord's text form ("Ctrl+Shift+P"; "" when cleared) — see KeyCombo.ToString.
         ActionKind.CustomShortcut => new TomlTable { ["CustomShortcut"] = action.Combo!.ToString() },
+        ActionKind.HoldModifier => new TomlTable { ["HoldModifier"] = action.Modifier!.Value.ToString() },
         _ => action.Kind.ToString(),
     };
 
@@ -452,8 +453,9 @@ public static class ConfigCodec
             return new Binding.Single(ParseAction(value));
         if (value is TomlTable table)
         {
-            // A single-key payload table (SetDpiPreset / CustomShortcut) is a Single.
-            if (table.Count == 1 && (table.ContainsKey("SetDpiPreset") || table.ContainsKey("CustomShortcut")))
+            // A single-key payload table (SetDpiPreset / CustomShortcut / HoldModifier) is a Single.
+            if (table.Count == 1
+                && (table.ContainsKey("SetDpiPreset") || table.ContainsKey("CustomShortcut") || table.ContainsKey("HoldModifier")))
                 return new Binding.Single(ParseAction(table));
             // Otherwise a direction-keyed table is a Gesture.
             var map = new SortedDictionary<GestureDirection, Actions.MouseAction>();
@@ -476,7 +478,7 @@ public static class ConfigCodec
             if (name is "LaunchpadShow")
                 name = nameof(ActionKind.StartMenu);
             if (Enum.TryParse<ActionKind>(name, out var kind)
-                && kind is not (ActionKind.SetDpiPreset or ActionKind.CustomShortcut))
+                && Actions.MouseAction.Info(kind).Payload == ActionPayload.None)
                 return Actions.MouseAction.Unit(kind);
             throw new ConfigException($"unknown action '{name}'");
         }
@@ -488,6 +490,12 @@ public static class ConfigCodec
             {
                 try { return Actions.MouseAction.CustomShortcut(KeyCombo.Parse(chord)); }
                 catch (FormatException e) { throw new ConfigException($"unknown shortcut '{chord}': {e.Message}"); }
+            }
+            if (table.TryGetValue("HoldModifier", out var hm) && hm is string modName)
+            {
+                if (ModifierKeyExtensions.TryParse(modName, out var mod))
+                    return Actions.MouseAction.HoldModifier(mod);
+                throw new ConfigException($"unknown modifier '{modName}'");
             }
         }
         throw new ConfigException("unknown action payload shape");

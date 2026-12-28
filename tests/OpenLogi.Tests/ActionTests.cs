@@ -160,5 +160,33 @@ public class ActionTests
     {
         Assert.Throws<ArgumentException>(() => MouseAction.Unit(ActionKind.SetDpiPreset));
         Assert.Throws<ArgumentException>(() => MouseAction.Unit(ActionKind.CustomShortcut));
+        Assert.Throws<ArgumentException>(() => MouseAction.Unit(ActionKind.HoldModifier));
+    }
+
+    [Fact]
+    public void HoldModifierCatalogHasAllEightModifiersInKeyboardCategory()
+    {
+        var holdActions = MouseAction.HoldModifierCatalog();
+        Assert.Equal(8, holdActions.Count);
+        Assert.Equal(ModifierKeyExtensions.All, holdActions.Select(a => a.Modifier!.Value).ToArray());
+        Assert.All(holdActions, a =>
+        {
+            Assert.Equal(ActionKind.HoldModifier, a.Kind);
+            Assert.Equal(Category.Keyboard, a.Category());
+            Assert.NotEqual("", a.Label());
+        });
+        Assert.Equal("Hold Right Alt", MouseAction.HoldModifier(ModifierKey.RightAlt).Label());
+    }
+
+    [Fact]
+    public void ModifierKeyTryParseHandlesCaseAndRejectsInvalidValues()
+    {
+        Assert.True(ModifierKeyExtensions.TryParse("RightAlt", out var ralt));
+        Assert.Equal(ModifierKey.RightAlt, ralt);
+        Assert.True(ModifierKeyExtensions.TryParse("  leftctrl ", out var lctrl));
+        Assert.Equal(ModifierKey.LeftCtrl, lctrl);
+        Assert.False(ModifierKeyExtensions.TryParse("", out _));
+        Assert.False(ModifierKeyExtensions.TryParse("1", out _));
+        Assert.False(ModifierKeyExtensions.TryParse("Hyper", out _));
     }
 }

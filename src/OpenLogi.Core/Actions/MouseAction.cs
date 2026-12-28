@@ -18,12 +18,15 @@ public sealed record MouseAction
     public byte DpiPreset { get; }
     /// <summary>Chord for <see cref="ActionKind.CustomShortcut"/>; otherwise <c>null</c>.</summary>
     public KeyCombo? Combo { get; }
+    /// <summary>Standalone modifier for <see cref="ActionKind.HoldModifier"/>; otherwise <c>null</c>.</summary>
+    public ModifierKey? Modifier { get; }
 
-    private MouseAction(ActionKind kind, byte dpiPreset = 0, KeyCombo? combo = null)
+    private MouseAction(ActionKind kind, byte dpiPreset = 0, KeyCombo? combo = null, ModifierKey? modifier = null)
     {
         Kind = kind;
         DpiPreset = dpiPreset;
         Combo = combo;
+        Modifier = modifier;
     }
 
     /// <summary>The kind's declared metadata.</summary>
@@ -39,6 +42,7 @@ public sealed record MouseAction
 
     public static MouseAction SetDpiPreset(byte index) => new(ActionKind.SetDpiPreset, dpiPreset: index);
     public static MouseAction CustomShortcut(KeyCombo combo) => new(ActionKind.CustomShortcut, combo: combo);
+    public static MouseAction HoldModifier(ModifierKey modifier) => new(ActionKind.HoldModifier, modifier: modifier);
 
     // Convenience accessors for the unit variants, so call sites read like the Rust enum.
     public static MouseAction None => Unit(ActionKind.None);
@@ -97,6 +101,7 @@ public sealed record MouseAction
     {
         ActionPayload.DpiPreset => Loc.Current.Format(Info_.LabelKey, DpiPreset + 1),
         ActionPayload.Shortcut => Combo!.Label(),
+        ActionPayload.Modifier => Loc.Current.Format(Info_.LabelKey, Modifier!.Value.Label()),
         _ => Loc.Current[Info_.LabelKey],
     };
 
@@ -106,11 +111,18 @@ public sealed record MouseAction
     private static readonly IReadOnlyList<MouseAction> CatalogList =
         [.. Enum.GetValues<ActionKind>().Where(k => Info(k).Payload == ActionPayload.None).Select(Unit)];
 
+    private static readonly IReadOnlyList<MouseAction> HoldModifierCatalogList =
+        [.. ModifierKeyExtensions.All.Select(HoldModifier)];
+
     /// <summary>
-    /// All pickable actions in declaration order: every payload-free kind. The two
-    /// payload kinds are excluded — <see cref="ActionKind.CustomShortcut"/> is offered
-    /// by the picker through its own recorded row, <see cref="ActionKind.SetDpiPreset"/>
+    /// All pickable payload-free actions in declaration order. Payload kinds are
+    /// excluded — <see cref="ActionKind.CustomShortcut"/> is offered by the picker
+    /// through its own recorded row, <see cref="ActionKind.HoldModifier"/> through
+    /// <see cref="HoldModifierCatalog"/>, and <see cref="ActionKind.SetDpiPreset"/>
     /// has no picker UI.
     /// </summary>
     public static IReadOnlyList<MouseAction> Catalog() => CatalogList;
+
+    /// <summary>All pickable <see cref="ActionKind.HoldModifier"/> actions in declaration order.</summary>
+    public static IReadOnlyList<MouseAction> HoldModifierCatalog() => HoldModifierCatalogList;
 }

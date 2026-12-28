@@ -170,10 +170,92 @@ public class BindingSerializationTests
     [Theory]
     [InlineData("Back = { CustomShortcut = \"Ctrl+Bogus\" }")]
     [InlineData("Back = \"CustomShortcut\"")]
+    [InlineData("DpiToggle = { HoldModifier = \"Hyper\" }")]
+    [InlineData("DpiToggle = { HoldModifier = \"1\" }")]
+    [InlineData("DpiToggle = \"HoldModifier\"")]
     public void MalformedShortcutIsAConfigError(string line)
     {
-        var toml = $"schema_version = 3\n[devices.dev.bindings]\n{line}\n";
+        var toml = $"schema_version = 4\n[devices.dev.bindings]\n{line}\n";
         Assert.Throws<ConfigException>(() => LoadBindings(toml));
+    }
+
+    [Fact]
+    public void HoldModifierAllVariantsRoundtripToml()
+    {
+        foreach (var mod in ModifierKeyExtensions.All)
+        {
+            var action = MouseAction.HoldModifier(mod);
+            var bindings = new SortedDictionary<ButtonId, Binding>
+            {
+                [ButtonId.DpiToggle] = new Binding.Single(action),
+            };
+            var back = Roundtrip(bindings);
+            Assert.Equal(new Binding.Single(action), back[ButtonId.DpiToggle]);
+        }
+    }
+
+    [Fact]
+    public void HoldModifierSerializesAsSingleKeyTableAndParsesBack()
+    {
+        var cfg = new Config();
+        cfg.SetBinding("dev", ButtonId.DpiToggle, new Binding.Single(MouseAction.HoldModifier(ModifierKey.RightAlt)));
+        var body = ConfigCodec.Serialize(cfg);
+        Assert.Contains("HoldModifier", body);
+        Assert.Contains("\"RightAlt\"", body);
+
+        // Both inline-table and sub-table TOML forms parse as Binding.Single.
+        var inlineToml = "schema_version = 4\n[devices.dev.bindings]\nDpiToggle = { HoldModifier = \"rightalt\" }\n";
+        Assert.Equal(new Binding.Single(MouseAction.HoldModifier(ModifierKey.RightAlt)),
+            LoadBindings(inlineToml)[ButtonId.DpiToggle]);
+
+        var tableToml = "schema_version = 4\n[devices.dev.bindings.DpiToggle]\nHoldModifier = \"RightAlt\"\n";
+        Assert.Equal(new Binding.Single(MouseAction.HoldModifier(ModifierKey.RightAlt)),
+            LoadBindings(tableToml)[ButtonId.DpiToggle]);
+    }
+
+    [Fact]
+    public void HoldModifierInsideGestureAndAppProfileRoundtrips()
+    {
+        var cfg = new Config();
+        var map = new SortedDictionary<GestureDirection, MouseAction>
+        {
+            [GestureDirection.Click] = MouseAction.HoldModifier(ModifierKey.RightAlt),
+            [GestureDirection.Up] = MouseAction.TaskView,
+        };
+        cfg.SetBinding("dev", ButtonId.GestureButton, new Binding.Gesture(map));
+        cfg.AddAppProfile("dev", "typeless.exe", "Typeless", null);
+        cfg.SetAppOverride("dev", "typeless.exe", ButtonId.DpiToggle, GestureDirection.Click,
+            MouseAction.HoldModifier(ModifierKey.LeftCtrl));
+
+        var dir = Directory.CreateTempSubdirectory("openlogi-hold-cfg");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "config.toml");
+            cfg.SaveToPath(path);
+            var loaded = Config.LoadFromPath(path);
+            Assert.Equal(new Binding.Gesture(map), loaded.BindingsFor("dev")[ButtonId.GestureButton]);
+            Assert.Equal(MouseAction.HoldModifier(ModifierKey.LeftCtrl),
+                loaded.AppOverride("dev", "typeless.exe", ButtonId.DpiToggle, GestureDirection.Click));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ExistingV4ConfigWithoutHoldModifierLoadsCleanly()
+    {
+        var toml = """
+            schema_version = 4
+            [devices.dev.bindings]
+            Back = "MouseBack"
+            Forward = "MouseForward"
+            DpiToggle = "CycleDpiPresets"
+            MiddleClick = { CustomShortcut = "Ctrl+Shift+P" }
+            """;
+        var back = LoadBindings(toml);
+        Assert.Equal(new Binding.Single(MouseAction.MouseBack), back[ButtonId.Back]);
+        Assert.Equal(new Binding.Single(MouseAction.MouseForward), back[ButtonId.Forward]);
+        Assert.Equal(new Binding.Single(MouseAction.CycleDpiPresets), back[ButtonId.DpiToggle]);
+        Assert.Equal(new Binding.Single(MouseAction.CustomShortcut(KeyCombo.Parse("Ctrl+Shift+P"))), back[ButtonId.MiddleClick]);
     }
 
     private static SortedDictionary<ButtonId, Binding> LoadBindings(string toml)

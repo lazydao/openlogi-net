@@ -204,13 +204,14 @@ public partial class MainWindowViewModel
     /// </summary>
     private void PersistAppOverride(string configKey, string appKey, ButtonId button, GestureDirection direction, MouseAction action)
     {
-        var diverted = _config.GestureButtons(configKey);
-        var thumbwheel = _config.ThumbwheelRotationRemapped(configKey);
+        var planBefore = ComputeCapturePlan(configKey);
+        _agent.ReleaseHeldModifiers(configKey, button);
         _config.SetAppOverride(configKey, appKey, button, direction, action);
         SaveConfig();
-        if (!diverted.SequenceEqual(_config.GestureButtons(configKey))
-            || thumbwheel != _config.ThumbwheelRotationRemapped(configKey))
+        if (!planBefore.Equals(ComputeCapturePlan(configKey)))
             _ = RestartGestureCaptureForSelectedAsync();
+        else if (button.IsOsHookButton())
+            _ = ClearStaleDivertsForSelectedAsync();
         RefreshGestureSummaries(configKey);
 
         // Keep the diagram picker and the panel's Click row in agreement, whichever was edited.
@@ -272,14 +273,15 @@ public partial class MainWindowViewModel
     /// </summary>
     private void ChangeAppProfiles(string configKey, System.Action change)
     {
-        var diverted = _config.GestureButtons(configKey);
-        var thumbwheel = _config.ThumbwheelRotationRemapped(configKey);
+        var planBefore = ComputeCapturePlan(configKey);
+        _agent.ReleaseHeldModifiers(configKey);
         change();
         SaveConfig();
         if (SelectedDevice?.ConfigKey != configKey) return;
-        if (!diverted.SequenceEqual(_config.GestureButtons(configKey))
-            || thumbwheel != _config.ThumbwheelRotationRemapped(configKey))
+        if (!planBefore.Equals(ComputeCapturePlan(configKey)))
             _ = RestartGestureCaptureForSelectedAsync();
+        else
+            _ = ClearStaleDivertsForSelectedAsync();
         RebuildAppProfileTiles(configKey, EditAppKey);
     }
 }

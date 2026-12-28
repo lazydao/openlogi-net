@@ -133,7 +133,12 @@ public partial class MainWindowViewModel
         // A persistent session reports its own faults (TryActivateMouseAsync); a
         // throwaway page session — a keyboard's — had nobody listening, so a handle that
         // died under an open page left every control silently dead.
-        if (persistent is null) session.Faulted += () => OnPageSessionFaulted(device, session);
+        if (persistent is null)
+        {
+            session.Faulted += () => OnPageSessionFaulted(device, session);
+            if (device.HasButtons && device.Device.Kind is DeviceKind.Mouse or DeviceKind.Trackball or DeviceKind.Unknown)
+                await session.ClearStaleDivertsAsync();
+        }
         if (!ReferenceEquals(SelectedDevice, device))
         {
             if (!IsPersistentSession(session)) await session.DisposeAsync();

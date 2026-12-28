@@ -19,6 +19,8 @@ public enum ActionPayload
     DpiPreset,
     /// <summary>Carries a <see cref="KeyCombo"/>; the label is the combo text (the resource string names the picker row).</summary>
     Shortcut,
+    /// <summary>Carries a <see cref="ModifierKey"/>; the label is the resource string formatted with the modifier's label.</summary>
+    Modifier,
 }
 
 /// <summary>

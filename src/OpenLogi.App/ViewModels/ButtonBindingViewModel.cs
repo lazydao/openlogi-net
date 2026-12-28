@@ -410,13 +410,26 @@ public abstract partial class ActionPickerEditor : ObservableObject
     }
 
     /// <summary>
-    /// The grouped list with a Keyboard header + <paramref name="row"/> spliced in at the
-    /// Keyboard group's <see cref="CategoryExtensions.PickerOrder"/> position (before the
-    /// first header of a later group, else before the trailing "Do Nothing" row). The other
-    /// rows are the same instances as the shared list, so items taken from either match.
+    /// The grouped list with <paramref name="row"/> spliced into the Keyboard group
+    /// (right under the existing Keyboard header if the catalog already carries
+    /// Keyboard actions such as HoldModifier, otherwise with a new Keyboard header
+    /// at <see cref="CategoryExtensions.PickerOrder"/> position). The other rows are
+    /// the same instances as the shared list, so items taken from either match.
     /// </summary>
     private static List<IActionPickerItem> WithShortcutRow(IReadOnlyList<IActionPickerItem> grouped, ShortcutChoice row)
     {
+        for (var i = 0; i < grouped.Count; i++)
+        {
+            if (grouped[i] is ActionGroupHeader { Category: Category.Keyboard })
+            {
+                var merged = new List<IActionPickerItem>(grouped.Count + 1);
+                merged.AddRange(grouped.Take(i + 1));
+                merged.Add(row);
+                merged.AddRange(grouped.Skip(i + 1));
+                return merged;
+            }
+        }
+
         var order = CategoryExtensions.PickerOrder;
         var keyboardRank = Array.IndexOf(order, Category.Keyboard);
         var insertAt = grouped.Count;
@@ -549,7 +562,7 @@ public sealed partial class ButtonBindingViewModel : ActionPickerEditor
 
     /// <summary>The catalog of pickable actions, shared across buttons.</summary>
     public static IReadOnlyList<ActionChoice> Catalog { get; } =
-        [.. CoreAction.Catalog().Select(a => new ActionChoice(a))];
+        [.. CoreAction.Catalog().Concat(CoreAction.HoldModifierCatalog()).Select(a => new ActionChoice(a))];
 
     /// <summary>
     /// The catalog interleaved with <see cref="ActionGroupHeader"/> rows, grouped by

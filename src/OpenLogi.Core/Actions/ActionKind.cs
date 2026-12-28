@@ -66,4 +66,5 @@ public enum ActionKind
     [Action(Category.Scroll, "Action_HorizontalScrollRight")] HorizontalScrollRight,
 
     [Action(Category.Keyboard, "Action_CustomShortcut", ActionPayload.Shortcut)] CustomShortcut,
+    [Action(Category.Keyboard, "Action_HoldModifier", ActionPayload.Modifier)] HoldModifier,
 }

@@ -9,6 +9,15 @@ using DiagnosticLog = OpenLogi.Core.Logging.DiagnosticLog;
 
 namespace OpenLogi.Hid;
 
+/// <summary>
+/// A live HID++ 0x1b04 button capture that exposes the exact control IDs it has
+/// diverted, so stale-divert cleanup can preserve actively captured controls.
+/// </summary>
+public interface IButtonCapture : IAsyncDisposable
+{
+    IReadOnlyCollection<ushort> DivertedCids { get; }
+}
+
 public sealed partial class DeviceSession
 {
     // ── Diverted-button capture (ReprogControls 0x1b04) ─────────────────────────
@@ -20,16 +29,49 @@ public sealed partial class DeviceSession
     /// </summary>
     private static readonly ushort[] DpiModeShiftCids = [0x00c4, 0x00ed, 0x00fd];
 
+    /// <summary>Dedicated MX gesture button control ID ("App Switch Gesture", 0x00c3).</summary>
+    private static readonly ushort[] GestureButtonCids = [0x00c3];
+
+    /// <summary>
+    /// All known 0x1b04 mouse-button control IDs managed or passed through by OpenLogi.net:
+    /// Middle (0x0052), Back (0x0053), Forward (0x0056), GestureButton (0x00c3), and
+    /// DpiToggle (0x00c4 / 0x00ed / 0x00fd).
+    /// </summary>
+    private static readonly HashSet<ushort> ManagedControlCids =
+        [0x0052, 0x0053, 0x0056, 0x00c3, 0x00c4, 0x00ed, 0x00fd];
+
     /// <summary>
     /// Divert the device's DPI/ModeShift button over 0x1b04 so it stops doing its
     /// native function and instead notifies us when pressed; <paramref name="onPressed"/>
-    /// fires on each rising edge. Returns a handle that restores the button's
-    /// native behaviour when disposed, or <c>null</c> if the device has no
-    /// divertable DPI button. Unlike Middle/Back/Forward (seen by the OS mouse
-    /// hook), the DPI button is only reachable this way.
+    /// fires on each rising edge.
     /// </summary>
-    public async Task<IAsyncDisposable?> StartDpiButtonCaptureAsync(Action onPressed)
+    public Task<IButtonCapture?> StartDpiButtonCaptureAsync(Action onPressed) =>
+        StartDivertedButtonCaptureAsync(ButtonId.DpiToggle, pressed => { if (pressed) onPressed(); });
+
+    /// <summary>
+    /// Divert the device's DPI/ModeShift button over 0x1b04, firing
+    /// <paramref name="onStateChanged"/> with <c>true</c> on physical press and
+    /// <c>false</c> on physical release (and on teardown if still held).
+    /// </summary>
+    public Task<IButtonCapture?> StartDpiButtonCaptureAsync(Action<bool> onStateChanged) =>
+        StartDivertedButtonCaptureAsync(ButtonId.DpiToggle, onStateChanged);
+
+    /// <summary>
+    /// Divert a HID++-only button (<see cref="ButtonId.DpiToggle"/> or
+    /// <see cref="ButtonId.GestureButton"/>) over 0x1b04 without raw-XY capture,
+    /// firing <paramref name="onStateChanged"/> with <c>true</c> on physical press
+    /// and <c>false</c> on physical release (and on disconnect/dispose if still held).
+    /// Returns <c>null</c> if the device has no divertable control for that button.
+    /// </summary>
+    public async Task<IButtonCapture?> StartDivertedButtonCaptureAsync(ButtonId button, Action<bool> onStateChanged)
     {
+        var candidates = button switch
+        {
+            ButtonId.DpiToggle => DpiModeShiftCids,
+            ButtonId.GestureButton => GestureButtonCids,
+            _ => null,
+        };
+        if (candidates is null) return null;
         if (_device.GetFeature<ReprogControlsFeature>() is not { } rc) return null;
 
         var diverted = new List<ushort>();
@@ -40,7 +82,7 @@ public sealed partial class DeviceSession
             for (byte i = 0; i < count; i++)
             {
                 var info = await rc.GetCidInfoAsync(i).ConfigureAwait(false);
-                if (DpiModeShiftCids.Contains(info.Cid.Value) && info.Flags.IsDivertable())
+                if (candidates.Contains(info.Cid.Value) && info.Flags.IsDivertable())
                     present.Add(info.Cid.Value);
             }
             foreach (var cid in present)
@@ -54,8 +96,70 @@ public sealed partial class DeviceSession
 
         if (diverted.Count == 0) { rc.Dispose(); return null; }
         DiagnosticLog.Info("capture",
-            $"dpi button diverted: {string.Join(", ", diverted.Select(c => $"0x{c:x4}"))}");
-        return new DpiButtonCapture(rc, diverted, _device.GetFeature<WirelessDeviceStatusFeature>(), onPressed);
+            $"{button} diverted: {string.Join(", ", diverted.Select(c => $"0x{c:x4}"))}");
+        return new DivertedButtonCapture(rc, diverted, _device.GetFeature<WirelessDeviceStatusFeature>(),
+            button.ToString(), onStateChanged);
+    }
+
+    /// <summary>
+    /// Inspect reprogrammable controls (0x1b04) and reset stale divert / raw-XY flags
+    /// on controls that OpenLogi.net does NOT actively capture (for example, pass-through
+    /// Middle 0x0052, Back 0x0053, Forward 0x0056 left diverted in volatile mouse memory
+    /// after force-stopping Logi Options+). Controls in <paramref name="activeDivertedCids"/>
+    /// are left untouched, and non-divertable or virtual controls are skipped.
+    /// </summary>
+    public async Task<IReadOnlyList<ushort>> ClearStaleDivertsAsync(IReadOnlySet<ushort>? activeDivertedCids = null)
+    {
+        if (_device.GetFeature<ReprogControlsFeature>() is not { } rc) return [];
+        using (rc)
+        {
+            var cleared = new List<ushort>();
+            try
+            {
+                var count = await rc.GetCountAsync().ConfigureAwait(false);
+                for (byte i = 0; i < count; i++)
+                {
+                    var info = await rc.GetCidInfoAsync(i).ConfigureAwait(false);
+                    var cid = info.Cid.Value;
+                    if (activeDivertedCids is not null && activeDivertedCids.Contains(cid)) continue;
+                    if (info.Flags.IsVirtualControl()) continue;
+                    if (!info.Flags.IsDivertable() && !info.Flags.IsPersistentlyDivertable()) continue;
+                    if (!ManagedControlCids.Contains(cid) && !info.Flags.IsMouse()) continue;
+
+                    try
+                    {
+                        var reporting = await rc.GetCidReportingAsync(info.Cid).ConfigureAwait(false);
+                        var clearDivert = reporting.Diverted && info.Flags.IsDivertable();
+                        var clearPersistent = reporting.PersistentlyDiverted && info.Flags.IsPersistentlyDivertable();
+                        var clearRawXy = reporting.RawXy && info.Flags.SupportsRawXy();
+                        var clearForceRawXy = reporting.ForceRawXy && info.Flags.SupportsForceRawXy();
+                        if (!(clearDivert || clearPersistent || clearRawXy || clearForceRawXy))
+                            continue;
+
+                        var change = new CidReportingChange(
+                            Diverted: clearDivert ? false : null,
+                            PersistentlyDiverted: clearPersistent ? false : null,
+                            RawXy: clearRawXy ? false : null,
+                            ForceRawXy: clearForceRawXy ? false : null);
+                        await rc.SetCidReportingAsync(info.Cid, change).ConfigureAwait(false);
+                        cleared.Add(cid);
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticLog.Debug("capture", $"stale 0x1b04 check skipped for 0x{cid:x4}: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Debug("capture", $"stale 0x1b04 cleanup aborted: {ex.Message}");
+            }
+
+            if (cleared.Count > 0)
+                DiagnosticLog.Info("capture",
+                    $"cleared stale 0x1b04 diverts: {string.Join(", ", cleared.Select(c => $"0x{c:x4}"))}");
+            return cleared;
+        }
     }
 
     /// <summary>
@@ -119,8 +223,8 @@ public sealed partial class DeviceSession
     /// for that button. Mirrors the DPI-button capture; ported from the Rust gesture
     /// path in <c>openlogi-hid::gesture</c>.
     /// </summary>
-    public async Task<IAsyncDisposable?> StartGestureCaptureAsync(
-        ButtonId owner, System.Action<GestureDirection> onGesture)
+    public async Task<IButtonCapture?> StartGestureCaptureAsync(
+        ButtonId owner, System.Action<GestureDirection> onGesture, System.Action<bool>? onHoldStateChanged = null)
     {
         var candidates = GestureCandidates.FirstOrDefault(gc => gc.Button == owner).Cids;
         if (candidates is null) return null;
@@ -184,7 +288,7 @@ public sealed partial class DeviceSession
             DiagnosticLog.Warn("capture",
                 $"gesture capture on {owner} (cid 0x{gestureCid:x4}): divert failed ({divertFailure}) — retrying in {PostArmRechecks[0].TotalSeconds:0} s");
         return new GestureCapture(rc, gestureCid, _device.GetFeature<WirelessDeviceStatusFeature>(), onGesture,
-            divertPending: divertFailure is not null);
+            onHoldStateChanged, divertPending: divertFailure is not null);
     }
 
     /// <summary>Tries at looking up a gesture control before concluding the device is unreachable.</summary>
@@ -359,24 +463,29 @@ public sealed partial class DeviceSession
     /// deltas only while the button is held (raw-XY divert), so ordinary pointer
     /// motion never reaches the accumulator.
     /// </summary>
-    private sealed class GestureCapture : IAsyncDisposable
+    private sealed class GestureCapture : IButtonCapture
     {
         private readonly ReprogControlsFeature _rc;
         private readonly ushort _cid;
+        private readonly ushort[] _cids;
         private readonly WirelessDeviceStatusFeature? _wireless;
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _pump;
         private readonly Task _keepalive;
 
+        public IReadOnlyCollection<ushort> DivertedCids => _cids;
+
         /// <param name="divertPending">The arm-time divert failed; the post-arm re-checks retry it.</param>
         public GestureCapture(
             ReprogControlsFeature rc, ushort cid, WirelessDeviceStatusFeature? wireless,
-            System.Action<GestureDirection> onGesture, bool divertPending = false)
+            System.Action<GestureDirection> onGesture, System.Action<bool>? onHoldStateChanged = null,
+            bool divertPending = false)
         {
             _rc = rc;
             _cid = cid;
+            _cids = [cid];
             _wireless = wireless;
-            _pump = PumpAsync(rc.Listen(), onGesture, _cts.Token);
+            _pump = PumpAsync(rc.Listen(), onGesture, onHoldStateChanged, _cts.Token);
             var armed = Stopwatch.StartNew();
             _keepalive = ReassertDivertLoopAsync(wireless?.Listen(), async () =>
             {
@@ -420,6 +529,7 @@ public sealed partial class DeviceSession
         private async Task PumpAsync(
             ChannelReader<ReprogControlsEvent> reader,
             System.Action<GestureDirection> onGesture,
+            System.Action<bool>? onHoldStateChanged,
             CancellationToken ct)
         {
             var swipe = new SwipeAccumulator();
@@ -442,10 +552,12 @@ public sealed partial class DeviceSession
                                 swipe.Begin();
                                 pressTicks = Stopwatch.GetTimestamp();
                                 backlogChecked = false;
+                                onHoldStateChanged?.Invoke(true);
                             }
                             else if (!held && swipe.IsHolding)
                             {
                                 if (swipe.End() is { } e) onGesture(e);
+                                onHoldStateChanged?.Invoke(false);
                             }
                             break;
                         }
@@ -475,6 +587,11 @@ public sealed partial class DeviceSession
                 // A dead pump means gestures silently stop — make it visible.
                 DiagnosticLog.Warn("capture", $"gesture pump (cid 0x{_cid:x4}) ended: {ex.Message}");
             }
+            finally
+            {
+                if (swipe.IsHolding)
+                    onHoldStateChanged?.Invoke(false);
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -495,34 +612,39 @@ public sealed partial class DeviceSession
         }
     }
 
-    /// <summary>Listens for diverted DPI/ModeShift presses and restores the controls on dispose.</summary>
-    private sealed class DpiButtonCapture : IAsyncDisposable
+    /// <summary>Listens for diverted button presses/releases and restores the controls on dispose.</summary>
+    private sealed class DivertedButtonCapture : IButtonCapture
     {
         private readonly ReprogControlsFeature _rc;
         private readonly ushort[] _cids;
+        private readonly string _label;
         private readonly WirelessDeviceStatusFeature? _wireless;
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _pump;
         private readonly Task _keepalive;
         private bool _down;
 
-        public DpiButtonCapture(
-            ReprogControlsFeature rc, IEnumerable<ushort> cids, WirelessDeviceStatusFeature? wireless, Action onPressed)
+        public IReadOnlyCollection<ushort> DivertedCids => _cids;
+
+        public DivertedButtonCapture(
+            ReprogControlsFeature rc, IEnumerable<ushort> cids, WirelessDeviceStatusFeature? wireless,
+            string label, Action<bool> onStateChanged)
         {
             _rc = rc;
             _cids = [.. cids];
+            _label = label;
             _wireless = wireless;
-            _pump = PumpAsync(rc.Listen(), onPressed, _cts.Token);
+            _pump = PumpAsync(rc.Listen(), onStateChanged, _cts.Token);
             _keepalive = ReassertDivertLoopAsync(wireless?.Listen(), async () =>
             {
                 foreach (var cid in _cids)
                     await _rc.SetCidReportingAsync(new ControlId(cid),
                         CidReportingChange.TemporaryDiversion(diverted: true, rawXy: false)).ConfigureAwait(false);
                 return true;
-            }, "dpi button", _cts.Token);
+            }, _label, _cts.Token);
         }
 
-        private async Task PumpAsync(ChannelReader<ReprogControlsEvent> reader, Action onPressed, CancellationToken ct)
+        private async Task PumpAsync(ChannelReader<ReprogControlsEvent> reader, Action<bool> onStateChanged, CancellationToken ct)
         {
             try
             {
@@ -530,17 +652,28 @@ public sealed partial class DeviceSession
                 {
                     if (ev is not ReprogControlsEvent.DivertedButtons db) continue;
                     // The event carries the set of currently-held diverted controls;
-                    // fire once on the press (rising) edge, not while held or on release.
+                    // report both press (rising) and release (falling) edges.
                     var held = db.Controls.Any(c => _cids.Contains(c.Value));
-                    if (held && !_down) onPressed();
-                    _down = held;
+                    if (held != _down)
+                    {
+                        _down = held;
+                        onStateChanged(held);
+                    }
                 }
             }
             catch (OperationCanceledException) { /* shutting down */ }
             catch (Exception ex)
             {
                 // A dead pump means the diverted button silently stops — make it visible.
-                DiagnosticLog.Warn("capture", $"dpi button pump ended: {ex.Message}");
+                DiagnosticLog.Warn("capture", $"{_label} pump ended: {ex.Message}");
+            }
+            finally
+            {
+                if (_down)
+                {
+                    _down = false;
+                    onStateChanged(false);
+                }
             }
         }
 

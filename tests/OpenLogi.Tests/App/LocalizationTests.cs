@@ -45,6 +45,7 @@ public class LocalizationTests
     {
         Assert.Equal("设置", Loc.Current["Settings_Title"]);
         Assert.Equal("配置文件 2", Loc.Current.Format("Profile_Numbered", 2));
+        Assert.Equal("按住 右 Alt", MouseAction.HoldModifier(ModifierKey.RightAlt).Label());
     });
 
     [Fact]
@@ -344,6 +345,9 @@ public class LocalizationTests
         foreach (var category in Enum.GetValues<Category>())
             Assert.True(defined.Contains(EnumMetadata.Get<Category, LabelAttribute>(category).ResourceKey),
                 $"{category} label key is not in Strings.resx");
+        foreach (var mod in Enum.GetValues<ModifierKey>())
+            Assert.True(defined.Contains(EnumMetadata.Get<ModifierKey, LabelAttribute>(mod).ResourceKey),
+                $"{mod} label key is not in Strings.resx");
     }
 
     [Fact]

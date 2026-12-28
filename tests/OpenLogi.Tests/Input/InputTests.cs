@@ -145,4 +145,30 @@ public class ActionInjectorKeyTests
     {
         Assert.Equal(extended, ActionInjector.IsExtendedKey((ushort)vk));
     }
+
+    [Theory]
+    [InlineData(ModifierKey.LeftAlt,    0xA4, 0x38, false)]
+    [InlineData(ModifierKey.RightAlt,   0xA5, 0x38, true)]
+    [InlineData(ModifierKey.LeftCtrl,   0xA2, 0x1D, false)]
+    [InlineData(ModifierKey.RightCtrl,  0xA3, 0x1D, true)]
+    [InlineData(ModifierKey.LeftShift,  0xA0, 0x2A, false)]
+    [InlineData(ModifierKey.RightShift, 0xA1, 0x36, false)]
+    [InlineData(ModifierKey.LeftWin,    0x5B, 0x5B, true)]
+    [InlineData(ModifierKey.RightWin,   0x5C, 0x5C, true)]
+    public void HoldModifierKeyInputHasCorrectVkScanCodeAndExtendedFlags(
+        ModifierKey modifier, int expectedVk, int expectedScan, bool expectedExtended)
+    {
+        var down = ActionInjector.BuildModifierKeyInput(modifier, keyUp: false);
+        var up = ActionInjector.BuildModifierKeyInput(modifier, keyUp: true);
+
+        Assert.Equal(Native.INPUT_KEYBOARD, down.type);
+        Assert.Equal((ushort)expectedVk, down.u.ki.wVk);
+        Assert.Equal((ushort)expectedScan, down.u.ki.wScan);
+        Assert.Equal(expectedExtended ? Native.KEYEVENTF_EXTENDEDKEY : 0u, down.u.ki.dwFlags);
+
+        Assert.Equal(Native.INPUT_KEYBOARD, up.type);
+        Assert.Equal((ushort)expectedVk, up.u.ki.wVk);
+        Assert.Equal((ushort)expectedScan, up.u.ki.wScan);
+        Assert.Equal(Native.KEYEVENTF_KEYUP | (expectedExtended ? Native.KEYEVENTF_EXTENDEDKEY : 0u), up.u.ki.dwFlags);
+    }
 }

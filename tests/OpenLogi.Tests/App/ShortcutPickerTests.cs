@@ -37,11 +37,14 @@ public class ShortcutPickerTests
         var vm = Editor(MouseAction.Copy);
         var items = vm.GroupedChoices;
         var header = IndexOfKeyboardHeader(vm);
+        var holdCount = ModifierKeyExtensions.All.Length;
 
         Assert.True(header > 0);
         Assert.Equal(Category.Mouse, ((ActionChoice)items[header - 1]).Action.Category());
         Assert.Same(vm.ShortcutRow, items[header + 1]);
-        Assert.Equal(Category.Scroll, ((ActionGroupHeader)items[header + 2]).Category);
+        for (var i = 0; i < holdCount; i++)
+            Assert.Equal(ActionKind.HoldModifier, ((ActionChoice)items[header + 2 + i]).Action.Kind);
+        Assert.Equal(Category.Scroll, ((ActionGroupHeader)items[header + 2 + holdCount]).Category);
         Assert.Equal(ActionKind.None, ((ActionChoice)items[^1]).Action.Kind);
     }
 
@@ -49,7 +52,7 @@ public class ShortcutPickerTests
     public void SharedCatalogHasNoShortcutRow_EachEditorOwnsOne()
     {
         Assert.DoesNotContain(ButtonBindingViewModel.GroupedCatalog, i => i is ShortcutChoice);
-        Assert.DoesNotContain(ButtonBindingViewModel.GroupedCatalog, i => i is ActionGroupHeader { Category: Category.Keyboard });
+        Assert.Contains(ButtonBindingViewModel.GroupedCatalog, i => i is ActionGroupHeader { Category: Category.Keyboard });
         var a = Editor(MouseAction.Copy);
         var b = Editor(MouseAction.Copy);
         Assert.NotSame(a.ShortcutRow, b.ShortcutRow);
@@ -130,12 +133,13 @@ public class ShortcutPickerTests
         var vm = Editor(MouseAction.Copy, recorder: _ => { asked++; return Task.FromResult<KeyCombo?>(CtrlShiftP); });
         var header = IndexOfKeyboardHeader(vm);
         var lastMouse = (ActionChoice)vm.GroupedChoices[header - 1];
-        var firstScroll = (ActionChoice)vm.GroupedChoices[header + 3];
+        var firstHold = (ActionChoice)vm.GroupedChoices[header + 2];
         vm.SetSelectedSilently(lastMouse.Action);
 
         vm.SelectedPickerItem = vm.GroupedChoices[header]; // wheel down out of Mouse
 
-        Assert.Same(firstScroll, vm.Selected);
+        Assert.Same(firstHold, vm.Selected);
+        Assert.Equal(ActionKind.HoldModifier, firstHold.Action.Kind);
         Assert.Equal(0, asked);
     }
 
@@ -267,5 +271,21 @@ public class ShortcutPickerTests
         Assert.Equal(MouseAction.None, direction.Selected.Action);
 
         Assert.Empty(edits); // seeding never persists
+    }
+
+    [Fact]
+    public void HoldModifierCanBePickedAndShownOnButtonSummary()
+    {
+        var edits = new List<MouseAction>();
+        var vm = new ButtonBindingViewModel(ButtonId.DpiToggle, MouseAction.CycleDpiPresets,
+            ButtonBindingViewModel.Catalog, (_, a) => edits.Add(a));
+
+        var holdRightAlt = vm.Choices.Single(c => c.Action.Equals(MouseAction.HoldModifier(ModifierKey.RightAlt)));
+        vm.SelectedPickerItem = holdRightAlt;
+
+        Assert.Same(holdRightAlt, vm.Selected);
+        Assert.Equal("Hold Right Alt", vm.SummaryLabel);
+        Assert.False(vm.IsShortcutAssigned);
+        Assert.Equal([MouseAction.HoldModifier(ModifierKey.RightAlt)], edits);
     }
 }

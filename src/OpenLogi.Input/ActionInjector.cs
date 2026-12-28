@@ -75,6 +75,10 @@ public static class ActionInjector
             case ActionKind.HorizontalScrollLeft: PostScroll(Native.MOUSEEVENTF_HWHEEL, -WheelDelta); break;
             case ActionKind.HorizontalScrollRight: PostScroll(Native.MOUSEEVENTF_HWHEEL, WheelDelta); break;
             case ActionKind.CustomShortcut: PostCustomShortcut(action.Combo!); break;
+            case ActionKind.HoldModifier:
+                if (action.Modifier is { } mod)
+                    SendInputs([BuildModifierKeyInput(mod, keyUp: false), BuildModifierKeyInput(mod, keyUp: true)]);
+                break;
             // None + device actions (CycleDpiPresets/SetDpiPreset/ToggleSmartShift) are no-ops here.
             default: break;
         }
@@ -137,6 +141,52 @@ public static class ActionInjector
         if (modifiers.HasFlag(ShortcutModifiers.Win)) keys.Add(VK_LWIN);
         return [.. keys];
     }
+
+    /// <summary>
+    /// Windows virtual-key code, AT Set-1 hardware scan code, and extended-key flag for a
+    /// standalone <see cref="ModifierKey"/>. Right-hand Ctrl/Alt and both Win keys require
+    /// <see cref="Native.KEYEVENTF_EXTENDEDKEY"/>; hardware scan codes are populated so
+    /// low-level hooks and apps inspecting scan codes distinguish left vs right modifiers.
+    /// </summary>
+    public static (ushort VirtualKey, ushort ScanCode, bool Extended) ModifierKeyInfo(ModifierKey modifier) => modifier switch
+    {
+        ModifierKey.LeftShift  => (0xA0, 0x2A, false), // VK_LSHIFT
+        ModifierKey.RightShift => (0xA1, 0x36, false), // VK_RSHIFT
+        ModifierKey.LeftCtrl   => (0xA2, 0x1D, false), // VK_LCONTROL
+        ModifierKey.RightCtrl  => (0xA3, 0x1D, true),  // VK_RCONTROL
+        ModifierKey.LeftAlt    => (0xA4, 0x38, false), // VK_LMENU
+        ModifierKey.RightAlt   => (0xA5, 0x38, true),  // VK_RMENU
+        ModifierKey.LeftWin    => (0x5B, 0x5B, true),  // VK_LWIN
+        ModifierKey.RightWin   => (0x5C, 0x5C, true),  // VK_RWIN
+        _ => throw new ArgumentOutOfRangeException(nameof(modifier), modifier, null),
+    };
+
+    /// <summary>Build the <c>SendInput</c> keyboard record for pressing or releasing a standalone modifier key.</summary>
+    public static Native.INPUT BuildModifierKeyInput(ModifierKey modifier, bool keyUp)
+    {
+        var (vk, scan, extended) = ModifierKeyInfo(modifier);
+        return new Native.INPUT
+        {
+            type = Native.INPUT_KEYBOARD,
+            u = new Native.INPUTUNION
+            {
+                ki = new Native.KEYBDINPUT
+                {
+                    wVk = vk,
+                    wScan = scan,
+                    dwFlags = (keyUp ? Native.KEYEVENTF_KEYUP : 0) | (extended ? Native.KEYEVENTF_EXTENDEDKEY : 0),
+                },
+            },
+        };
+    }
+
+    /// <summary>Synthesise key-down for a standalone modifier key (kept held until <see cref="ReleaseModifier"/>).</summary>
+    public static void PressModifier(ModifierKey modifier) =>
+        SendInputs([BuildModifierKeyInput(modifier, keyUp: false)]);
+
+    /// <summary>Synthesise key-up for a standalone modifier key.</summary>
+    public static void ReleaseModifier(ModifierKey modifier) =>
+        SendInputs([BuildModifierKeyInput(modifier, keyUp: true)]);
 
     private static void SendInputs(Native.INPUT[] inputs) =>
         Native.SendInput((uint)inputs.Length, inputs, System.Runtime.InteropServices.Marshal.SizeOf<Native.INPUT>());
